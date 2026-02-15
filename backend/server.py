@@ -980,9 +980,7 @@ async def export_invoice_excel(bill_number: int, current_user: dict = Depends(ge
 
 @api_router.get("/invoices/{bill_number}/zip")
 async def export_invoice_zip(bill_number: int, current_user: dict = Depends(get_current_user)):
-    """Generate ZIP with separate Excel files for each page"""
-    import zipfile
-    
+    """Generate ZIP with separate Excel files for each A4 page"""
     invoice = await db.invoices.find_one({"bill_number": bill_number}, {"_id": 0})
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
@@ -991,26 +989,51 @@ async def export_invoice_zip(bill_number: int, current_user: dict = Depends(get_
     if not company:
         raise HTTPException(status_code=400, detail="Company settings not configured")
     
+    # Use shared template logic
+    regular_trips = invoice.get('regular_trips', [])
+    dispatch_trips = invoice.get('dispatch_trips', [])
+    
+    regular_rows = flatten_trips_with_spacing(regular_trips)
+    dispatch_rows = flatten_trips_with_spacing(dispatch_trips)
+    
+    regular_pages = paginate_rows(regular_rows) if regular_rows else []
+    dispatch_pages = paginate_rows(dispatch_rows) if dispatch_rows else []
+    
+    all_trips = regular_trips + dispatch_trips
+    grand_total = sum(t.get('final_rent', 0) for t in all_trips)
+    
+    total_pages = len(regular_pages) + len(dispatch_pages) + 1  # +1 for total page
+    
     # Create ZIP in memory
     zip_buffer = io.BytesIO()
     
     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
-        # Generate Excel for each page
-        # For simplicity, create one Excel per logical group
-        # Page 1: Regular trips
-        if invoice.get('regular_trips'):
-            excel_buffer = generate_excel_page(invoice, company, invoice['regular_trips'], [], 1, bill_number)
-            zip_file.writestr(f"Bill_{bill_number}_Page_1.xlsx", excel_buffer.getvalue())
+        current_page = 1
         
-        # Page 2: Dispatch trips (if any)
-        if invoice.get('dispatch_trips'):
-            excel_buffer = generate_excel_page(invoice, company, [], invoice['dispatch_trips'], 2, bill_number)
-            zip_file.writestr(f"Bill_{bill_number}_Page_2.xlsx", excel_buffer.getvalue())
+        # Regular trip pages
+        for page_rows in regular_pages:
+            excel_buffer = create_excel_page(
+                invoice, company, page_rows,
+                current_page, total_pages, is_total_page=False
+            )
+            zip_file.writestr(f"Bill_{bill_number}_Page_{current_page}.xlsx", excel_buffer.getvalue())
+            current_page += 1
+        
+        # Dispatch trip pages
+        for page_rows in dispatch_pages:
+            excel_buffer = create_excel_page(
+                invoice, company, page_rows,
+                current_page, total_pages, is_total_page=False
+            )
+            zip_file.writestr(f"Bill_{bill_number}_Page_{current_page}.xlsx", excel_buffer.getvalue())
+            current_page += 1
         
         # Total page
-        excel_buffer = generate_excel_total_page(invoice, company, bill_number)
-        total_page_num = 1 + (1 if invoice.get('dispatch_trips') else 0) + 1
-        zip_file.writestr(f"Bill_{bill_number}_Page_{total_page_num}_Total.xlsx", excel_buffer.getvalue())
+        excel_buffer = create_excel_page(
+            invoice, company, [],
+            total_pages, total_pages, is_total_page=True, grand_total=grand_total
+        )
+        zip_file.writestr(f"Bill_{bill_number}_Page_{total_pages}_Total.xlsx", excel_buffer.getvalue())
     
     zip_buffer.seek(0)
     
@@ -1020,32 +1043,34 @@ async def export_invoice_zip(bill_number: int, current_user: dict = Depends(get_
         headers={"Content-Disposition": f"attachment; filename=Bill_{bill_number}.zip"}
     )
 
-def generate_excel_page(invoice, company, regular_trips, dispatch_trips, page_num, bill_number):
-    """Generate single page Excel"""
-    wb = Workbook()
-    ws = wb.active
-    ws.title = f"Page {page_num}"
-    
-    # ... (Excel generation code similar to main Excel export but for single page)
-    # This is a helper function - will implement full logic
-    
-    output = io.BytesIO()
-    wb.save(output)
-    output.seek(0)
-    return output
 
-def generate_excel_total_page(invoice, company, bill_number):
-    """Generate total page Excel"""
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Total"
+@api_router.get("/invoices/{bill_number}/html")
+async def get_invoice_html(bill_number: int, current_user: dict = Depends(get_current_user)):
+    """Get invoice as HTML (for preview and debugging)"""
+    invoice = await db.invoices.find_one({"bill_number": bill_number}, {"_id": 0})
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
     
-    # ... (Total page generation)
+    company = await db.company_settings.find_one({}, {"_id": 0})
+    if not company:
+        raise HTTPException(status_code=400, detail="Company settings not configured")
     
-    output = io.BytesIO()
-    wb.save(output)
-    output.seek(0)
-    return output
+    html_content = generate_full_invoice_html(invoice, company)
+    return HTMLResponse(content=html_content)
+
+
+@api_router.get("/invoices/{bill_number}/preview-data")
+async def get_invoice_preview_data(bill_number: int, current_user: dict = Depends(get_current_user)):
+    """Get structured invoice data for frontend rendering"""
+    invoice = await db.invoices.find_one({"bill_number": bill_number}, {"_id": 0})
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    
+    company = await db.company_settings.find_one({}, {"_id": 0})
+    if not company:
+        raise HTTPException(status_code=400, detail="Company settings not configured")
+    
+    return get_invoice_data_for_frontend(invoice, company)
 
 @api_router.get("/invoices/{bill_number}/pdf")
 async def download_invoice_pdf(bill_number: int, current_user: dict = Depends(get_current_user)):
