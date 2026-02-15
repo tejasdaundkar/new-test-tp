@@ -7,12 +7,29 @@ import { Printer, Download, ArrowLeft, FileArchive } from 'lucide-react';
 
 const API_URL = process.env.REACT_APP_BACKEND_URL + '/api';
 
+// Column widths synced with backend template (in mm, converted to CSS)
+const COLUMN_WIDTHS = {
+  date: '18mm',
+  description: '68mm',
+  vehicle: '28mm',
+  challan: '22mm',
+  amount: '22mm',
+  weight: '22mm'
+};
+
+const A4_WIDTH = '210mm';
+const A4_HEIGHT = '297mm';
+const PAGE_MARGIN = '10mm';
+const ROW_HEIGHT = '6mm';
+const ROWS_PER_PAGE = 35;
+
 const InvoicePreview = () => {
   const { billNumber } = useParams();
   const navigate = useNavigate();
   const [invoice, setInvoice] = useState(null);
   const [company, setCompany] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [previewData, setPreviewData] = useState(null);
 
   useEffect(() => {
     fetchData();
@@ -20,12 +37,14 @@ const InvoicePreview = () => {
 
   const fetchData = async () => {
     try {
-      const [invoiceRes, companyRes] = await Promise.all([
+      const [invoiceRes, companyRes, previewRes] = await Promise.all([
         axios.get(`${API_URL}/invoices/${billNumber}`),
         axios.get(`${API_URL}/company-settings`),
+        axios.get(`${API_URL}/invoices/${billNumber}/preview-data`),
       ]);
       setInvoice(invoiceRes.data);
       setCompany(companyRes.data);
+      setPreviewData(previewRes.data);
     } catch (error) {
       toast.error('Failed to load invoice');
       console.error(error);
@@ -95,6 +114,21 @@ const InvoicePreview = () => {
     }
   };
 
+  const formatDate = (dateStr) => {
+    if (!dateStr) return '';
+    try {
+      const date = new Date(dateStr);
+      const day = String(date.getDate()).padStart(2, '0');
+      const month = String(date.getMonth() + 1).padStart(2, '0');
+      const year = date.getFullYear();
+      return `${day}-${month}-${year}`;
+    } catch {
+      return dateStr;
+    }
+  };
+
+  const formatAmount = (amount) => Math.round(amount || 0).toString();
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -103,7 +137,7 @@ const InvoicePreview = () => {
     );
   }
 
-  if (!invoice || !company) {
+  if (!invoice || !company || !previewData) {
     return (
       <div className="flex items-center justify-center h-64">
         <p className="font-body text-slate-600">Invoice not found</p>
@@ -111,683 +145,315 @@ const InvoicePreview = () => {
     );
   }
 
-  // Flatten trips with extras and blank rows
-  const flattenTrips = (trips) => {
-    const flattened = [];
-    trips.forEach(trip => {
-      flattened.push({ type: 'trip', data: trip });
-      if (trip.extra_charges && trip.extra_charges.length > 0) {
-        trip.extra_charges.forEach(extra => {
-          flattened.push({ type: 'extra', data: extra });
-        });
-      }
-      flattened.push({ type: 'blank' });
-    });
-    return flattened;
-  };
+  const { regular_pages, dispatch_pages, grand_total, total_pages, rows_per_page } = previewData;
+  const billDate = invoice.bill_date || new Date().toISOString();
 
-  const regularFlattened = flattenTrips(invoice.regular_trips || []);
-  const dispatchFlattened = flattenTrips(invoice.dispatch_trips || []);
-  
-  // Calculate pages (approximately 20 rows per page for A4)
-  const ROWS_PER_PAGE = 20;
-  const createPages = (rows) => {
-    const pages = [];
-    for (let i = 0; i < rows.length; i += ROWS_PER_PAGE) {
-      pages.push(rows.slice(i, i + ROWS_PER_PAGE));
-    }
-    return pages;
-  };
-
-  const regularPages = regularFlattened.length > 0 ? createPages(regularFlattened) : [];
-  const dispatchPages = dispatchFlattened.length > 0 ? createPages(dispatchFlattened) : [];
-  const allPages = [...regularPages, ...dispatchPages];
-  const totalPages = allPages.length + 1; // +1 for total page
-
-  const allTrips = [...(invoice.regular_trips || []), ...(invoice.dispatch_trips || [])];
-  const grandTotal = allTrips.reduce((sum, trip) => sum + trip.final_rent, 0);
-
-  const formatDate = (dateStr) => {
-    const date = new Date(dateStr);
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = date.getFullYear();
-    return `${day}-${month}-${year}`;
-  };
-
-  const formatAmount = (amount) => Math.round(amount).toString();
-
-  // Render page header
-  const PageHeader = ({ pageNum }) => (
-    <div className="border-2 border-slate-900 p-2 mb-2">
-      <div className="flex justify-between items-start mb-2">
-        <div className="flex-1 text-center">
-          <h1 className="font-heading font-black text-lg text-slate-900">
-            {company.company_name}
-          </h1>
-          <p className="font-body text-xs text-slate-700">{company.company_address}</p>
+  // Render a single page
+  const renderPage = (pageRows, pageNum, isLastDataPage = false) => {
+    const rowsToRender = pageRows || [];
+    const emptyRowsNeeded = Math.max(0, (rows_per_page || ROWS_PER_PAGE) - rowsToRender.length);
+    
+    return (
+      <div
+        key={`page-${pageNum}`}
+        className="invoice-page bg-white mx-auto mb-6 print:mb-0 print:shadow-none"
+        style={{
+          width: A4_WIDTH,
+          minHeight: A4_HEIGHT,
+          padding: PAGE_MARGIN,
+          boxSizing: 'border-box',
+          position: 'relative',
+          border: '2px solid #000',
+          pageBreakAfter: 'always',
+          pageBreakInside: 'avoid'
+        }}
+        data-testid={`invoice-page-${pageNum}`}
+      >
+        {/* Header Section */}
+        <div style={{ border: '1px solid #000', padding: '3mm', marginBottom: '2mm', position: 'relative' }}>
+          <div style={{ position: 'absolute', top: '3mm', right: '3mm', fontSize: '8pt' }}>
+            Mobile: {company.mobile}
+          </div>
+          <div style={{ textAlign: 'center', marginBottom: '1mm' }}>
+            <h1 style={{ fontSize: '14pt', fontWeight: 'bold', margin: 0 }}>{company.company_name}</h1>
+            <p style={{ fontSize: '8pt', color: '#333', margin: 0 }}>{company.company_address}</p>
+          </div>
+          
+          <div style={{ display: 'flex', gap: '2mm', marginTop: '2mm' }}>
+            <div style={{ flex: 1, border: '1px solid #000', padding: '2mm' }}>
+              <div style={{ fontWeight: 'bold', fontSize: '9pt' }}>TO, {company.client_name}</div>
+              <div style={{ fontSize: '8pt', color: '#333' }}>{company.client_address}</div>
+            </div>
+            <div style={{ width: '30mm', border: '1px solid #000', padding: '2mm' }}>
+              <div style={{ fontWeight: 'bold', fontSize: '9pt' }}>No. {invoice.bill_number}</div>
+              <div style={{ fontSize: '8pt', color: '#333' }}>Date: {formatDate(billDate)}</div>
+            </div>
+          </div>
         </div>
-        <div className="text-xs text-slate-700 ml-2">
-          Mobile: {company.mobile}
+
+        {/* Table */}
+        <table style={{ 
+          width: '100%', 
+          borderCollapse: 'collapse', 
+          tableLayout: 'fixed',
+          border: '2px solid #000'
+        }}>
+          <thead>
+            <tr style={{ backgroundColor: '#e2e8f0', height: '7mm' }}>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.date }}>Date</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.description }}>Description</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.vehicle }}>Vehicle No</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.challan }}>Ch.No</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.amount, textAlign: 'right' }}>Amount</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.weight }}>Weight</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rowsToRender.map((row, idx) => {
+              if (row.type === 'trip') {
+                const trip = row.data;
+                const desc = `${trip.from_location} TO ${trip.to_location}`;
+                return (
+                  <tr key={`row-${idx}`} style={{ height: ROW_HEIGHT }}>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt' }}>{formatDate(trip.date)}</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', whiteSpace: 'pre-wrap', wordWrap: 'break-word' }}>{desc}</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt' }}>{trip.vehicle}</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', whiteSpace: 'pre-wrap', wordWrap: 'break-word' }}>{trip.challan_number || ''}</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', textAlign: 'right' }}>{formatAmount(trip.base_rent)}</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt' }}>{trip.weight}</td>
+                  </tr>
+                );
+              } else if (row.type === 'extra') {
+                const extra = row.data;
+                return (
+                  <tr key={`row-${idx}`} style={{ height: ROW_HEIGHT }}>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}></td>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontStyle: 'italic' }}>{extra.description}</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}></td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}></td>
+                    <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', textAlign: 'right' }}>{formatAmount(extra.amount)}</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}></td>
+                  </tr>
+                );
+              } else {
+                // Blank row
+                return (
+                  <tr key={`row-${idx}`} style={{ height: ROW_HEIGHT }}>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                    <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                  </tr>
+                );
+              }
+            })}
+            {/* Fill remaining rows */}
+            {Array.from({ length: emptyRowsNeeded }).map((_, idx) => (
+              <tr key={`empty-${idx}`} style={{ height: ROW_HEIGHT }}>
+                <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+                <td style={{ border: '1px solid #000', padding: '1mm' }}>&nbsp;</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {/* Footer */}
+        <div style={{ 
+          position: 'absolute', 
+          bottom: '13mm', 
+          left: PAGE_MARGIN, 
+          right: PAGE_MARGIN,
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontSize: '8pt'
+        }}>
+          <div style={{ color: '#666' }}>Page {pageNum} of {total_pages}</div>
+          <div style={{ textAlign: 'right' }}>
+            <div>For</div>
+            <div style={{ fontWeight: 'bold' }}>{company.company_name}</div>
+          </div>
         </div>
       </div>
-      
-      <div className="flex gap-2 border-t border-slate-900 pt-2">
-        <div className="flex-1 border border-slate-900 p-1.5">
-          <p className="font-body text-xs font-semibold">TO, {company.client_name}</p>
-          <p className="font-body text-xs text-slate-700">{company.client_address}</p>
+    );
+  };
+
+  // Render total page
+  const renderTotalPage = () => {
+    return (
+      <div
+        key="total-page"
+        className="invoice-page bg-white mx-auto print:shadow-none"
+        style={{
+          width: A4_WIDTH,
+          minHeight: A4_HEIGHT,
+          padding: PAGE_MARGIN,
+          boxSizing: 'border-box',
+          position: 'relative',
+          border: '2px solid #000',
+          pageBreakInside: 'avoid'
+        }}
+        data-testid="invoice-total-page"
+      >
+        {/* Header Section */}
+        <div style={{ border: '1px solid #000', padding: '3mm', marginBottom: '2mm', position: 'relative' }}>
+          <div style={{ position: 'absolute', top: '3mm', right: '3mm', fontSize: '8pt' }}>
+            Mobile: {company.mobile}
+          </div>
+          <div style={{ textAlign: 'center', marginBottom: '1mm' }}>
+            <h1 style={{ fontSize: '14pt', fontWeight: 'bold', margin: 0 }}>{company.company_name}</h1>
+            <p style={{ fontSize: '8pt', color: '#333', margin: 0 }}>{company.company_address}</p>
+          </div>
+          
+          <div style={{ display: 'flex', gap: '2mm', marginTop: '2mm' }}>
+            <div style={{ flex: 1, border: '1px solid #000', padding: '2mm' }}>
+              <div style={{ fontWeight: 'bold', fontSize: '9pt' }}>TO, {company.client_name}</div>
+              <div style={{ fontSize: '8pt', color: '#333' }}>{company.client_address}</div>
+            </div>
+            <div style={{ width: '30mm', border: '1px solid #000', padding: '2mm' }}>
+              <div style={{ fontWeight: 'bold', fontSize: '9pt' }}>No. {invoice.bill_number}</div>
+              <div style={{ fontSize: '8pt', color: '#333' }}>Date: {formatDate(billDate)}</div>
+            </div>
+          </div>
         </div>
-        <div className="border border-slate-900 p-1.5" style={{minWidth: '100px'}}>
-          <p className="font-body text-xs font-semibold">No. {invoice.bill_number}</p>
-          <p className="font-body text-xs text-slate-700">
-            Date: {formatDate(new Date().toISOString())}
-          </p>
+
+        {/* Total Table */}
+        <table style={{ 
+          width: '100%', 
+          borderCollapse: 'collapse', 
+          tableLayout: 'fixed',
+          border: '2px solid #000'
+        }}>
+          <thead>
+            <tr style={{ backgroundColor: '#e2e8f0', height: '7mm' }}>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.date }}>Date</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.description }}>Description</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.vehicle }}>Vehicle No</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.challan }}>Ch.No</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.amount, textAlign: 'right' }}>Amount</th>
+              <th style={{ border: '1px solid #000', padding: '1mm', fontSize: '8pt', fontWeight: 'bold', width: COLUMN_WIDTHS.weight }}>Weight</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style={{ backgroundColor: '#e2e8f0' }}>
+              <td colSpan="4" style={{ border: '1px solid #000', padding: '1mm', fontSize: '9pt', fontWeight: 'bold', textAlign: 'right' }}>TOTAL</td>
+              <td style={{ border: '1px solid #000', padding: '1mm', fontSize: '9pt', fontWeight: 'bold', textAlign: 'right' }}>{formatAmount(grand_total)}</td>
+              <td style={{ border: '1px solid #000', padding: '1mm' }}></td>
+            </tr>
+          </tbody>
+        </table>
+
+        {/* Footer */}
+        <div style={{ 
+          position: 'absolute', 
+          bottom: '13mm', 
+          left: PAGE_MARGIN, 
+          right: PAGE_MARGIN,
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontSize: '8pt'
+        }}>
+          <div style={{ color: '#666' }}>Page {total_pages} of {total_pages}</div>
+          <div style={{ textAlign: 'right' }}>
+            <div>For</div>
+            <div style={{ fontWeight: 'bold' }}>{company.company_name}</div>
+          </div>
         </div>
       </div>
-    </div>
-  );
-
-  // Render table row
-  const renderRow = (row, idx) => {
-    if (row.type === 'trip') {
-      const trip = row.data;
-      return (
-        <tr key={`trip-${idx}`} style={{height: '18px'}}>
-          <td className="border border-slate-900 p-0.5 font-mono text-xs" style={{width: '60px'}}>
-            {formatDate(trip.date)}
-          </td>
-          <td className="border border-slate-900 p-0.5 font-body text-xs" style={{width: '220px', wordWrap: 'break-word'}}>
-            {trip.from_location} TO {trip.to_location}
-          </td>
-          <td className="border border-slate-900 p-0.5 font-mono text-xs" style={{width: '85px'}}>
-            {trip.vehicle}
-          </td>
-          <td className="border border-slate-900 p-0.5 font-mono text-xs" style={{width: '75px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere'}}>
-            {trip.challan_number || ''}
-          </td>
-          <td className="border border-slate-900 p-0.5 font-mono text-xs text-right" style={{width: '70px'}}>
-            {formatAmount(trip.base_rent)}
-          </td>
-          <td className="border border-slate-900 p-0.5 font-body text-xs" style={{width: '60px'}}>
-            {trip.weight}
-          </td>
-        </tr>
-      );
-    } else if (row.type === 'extra') {
-      const extra = row.data;
-      return (
-        <tr key={`extra-${idx}`} style={{height: '18px'}}>
-          <td className="border border-slate-900 p-0.5" style={{width: '60px'}}></td>
-          <td className="border border-slate-900 p-0.5 font-body text-xs italic" style={{width: '220px'}}>
-            {extra.description}
-          </td>
-          <td className="border border-slate-900 p-0.5" style={{width: '85px'}}></td>
-          <td className="border border-slate-900 p-0.5" style={{width: '75px'}}></td>
-          <td className="border border-slate-900 p-0.5 font-mono text-xs text-right" style={{width: '70px'}}>
-            {formatAmount(extra.amount)}
-          </td>
-          <td className="border border-slate-900 p-0.5" style={{width: '60px'}}></td>
-        </tr>
-      );
-    } else {
-      return (
-        <tr key={`blank-${idx}`} style={{height: '18px'}}>
-          <td className="border border-slate-900 p-0.5" style={{width: '60px'}}>&nbsp;</td>
-          <td className="border border-slate-900 p-0.5" style={{width: '220px'}}>&nbsp;</td>
-          <td className="border border-slate-900 p-0.5" style={{width: '85px'}}>&nbsp;</td>
-          <td className="border border-slate-900 p-0.5" style={{width: '75px'}}>&nbsp;</td>
-          <td className="border border-slate-900 p-0.5" style={{width: '70px'}}>&nbsp;</td>
-          <td className="border border-slate-900 p-0.5" style={{width: '60px'}}>&nbsp;</td>
-        </tr>
-      );
-    }
+    );
   };
+
+  // Build all pages
+  let currentPageNum = 1;
+  const allPageElements = [];
+
+  // Regular trip pages
+  for (const pageRows of regular_pages) {
+    allPageElements.push(renderPage(pageRows, currentPageNum));
+    currentPageNum++;
+  }
+
+  // Dispatch trip pages
+  for (const pageRows of dispatch_pages) {
+    allPageElements.push(renderPage(pageRows, currentPageNum));
+    currentPageNum++;
+  }
+
+  // Total page
+  allPageElements.push(renderTotalPage());
 
   return (
     <div data-testid="invoice-preview-page">
       <style>{`
         @media print {
-          body { background: white; margin: 0; }
+          body { background: white; margin: 0; padding: 0; }
           .no-print { display: none !important; }
           .invoice-page { 
             page-break-after: always;
-            margin: 0;
+            margin: 0 !important;
             box-shadow: none !important;
+          }
+          .invoice-page:last-child {
+            page-break-after: auto;
           }
           @page { 
             size: A4 portrait;
             margin: 0;
           }
         }
-        .invoice-table {
-          table-layout: fixed;
-          width: 100%;
-          border-collapse: collapse;
-        }
       `}</style>
 
-      <div className="no-print mb-4 flex items-center gap-3">
-        <Button variant="outline" onClick={() => navigate('/invoices')}>
+      {/* Action Buttons */}
+      <div className="no-print mb-6 flex items-center gap-3 flex-wrap">
+        <Button 
+          variant="outline" 
+          onClick={() => navigate('/invoices')}
+          data-testid="back-to-invoices-button"
+        >
           <ArrowLeft className="h-4 w-4 mr-2" />
           Back
         </Button>
-        <Button onClick={handlePrint} className="bg-blue-700 hover:bg-blue-800">
+        <Button 
+          onClick={handlePrint} 
+          className="bg-blue-700 hover:bg-blue-800"
+          data-testid="print-invoice-button"
+        >
           <Printer className="h-4 w-4 mr-2" />
           Print
         </Button>
-        <Button onClick={handleDownloadPDF} className="bg-green-700 hover:bg-green-800">
+        <Button 
+          onClick={handleDownloadPDF} 
+          className="bg-green-700 hover:bg-green-800"
+          data-testid="download-pdf-button"
+        >
           <Download className="h-4 w-4 mr-2" />
           PDF
         </Button>
-        <Button onClick={handleDownloadExcel} variant="outline">
+        <Button 
+          onClick={handleDownloadExcel} 
+          variant="outline"
+          data-testid="download-excel-button"
+        >
           <Download className="h-4 w-4 mr-2" />
           Excel
         </Button>
-        <Button onClick={handleDownloadZIP} variant="outline">
+        <Button 
+          onClick={handleDownloadZIP} 
+          variant="outline"
+          data-testid="download-zip-button"
+        >
           <FileArchive className="h-4 w-4 mr-2" />
-          ZIP
+          ZIP (Per Page)
         </Button>
       </div>
 
       {/* Render all pages */}
-      {allPages.map((pageRows, pageIndex) => (
-        <div
-          key={`page-${pageIndex}`}
-          className="invoice-page bg-white shadow-lg mx-auto mb-6 print:mb-0 print:shadow-none"
-          style={{
-            width: '210mm',
-            minHeight: '297mm',
-            padding: '12mm',
-            boxSizing: 'border-box',
-            position: 'relative',
-            border: '2px solid #0f172a'
-          }}
-        >
-          <PageHeader pageNum={pageIndex + 1} />
-          
-          <table className="invoice-table border-2 border-slate-900">
-            <thead>
-              <tr className="bg-slate-200" style={{height: '22px'}}>
-                <th className="border border-slate-900 p-0.5 font-heading font-bold text-xs text-left" style={{width: '60px'}}>Date</th>
-                <th className="border border-slate-900 p-0.5 font-heading font-bold text-xs text-left" style={{width: '220px'}}>Description</th>
-                <th className="border border-slate-900 p-0.5 font-heading font-bold text-xs text-left" style={{width: '85px'}}>Vehicle No</th>
-                <th className="border border-slate-900 p-0.5 font-heading font-bold text-xs text-left" style={{width: '75px'}}>Ch.No</th>
-                <th className="border border-slate-900 p-0.5 font-heading font-bold text-xs text-right" style={{width: '70px'}}>Amount</th>
-                <th className="border border-slate-900 p-0.5 font-heading font-bold text-xs text-left" style={{width: '60px'}}>Weight</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pageRows.map((row, idx) => renderRow(row, idx))}
-              {/* Fill remaining rows */}
-              {Array.from({ length: Math.max(0, ROWS_PER_PAGE - pageRows.length) }).map((_, idx) => (
-                <tr key={`fill-${idx}`} style={{height: '18px'}}>
-                  <td className="border border-slate-900 p-0.5" style={{width: '60px'}}>&nbsp;</td>
-                  <td className="border border-slate-900 p-0.5" style={{width: '220px'}}>&nbsp;</td>
-                  <td className="border border-slate-900 p-0.5" style={{width: '85px'}}>&nbsp;</td>
-                  <td className="border border-slate-900 p-0.5" style={{width: '75px'}}>&nbsp;</td>
-                  <td className="border border-slate-900 p-0.5" style={{width: '70px'}}>&nbsp;</td>
-                  <td className="border border-slate-900 p-0.5" style={{width: '60px'}}>&nbsp;</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div className="absolute bottom-3 left-3 text-xs">
-            Page {pageIndex + 1} of {totalPages}
-          </div>
-          <div className="absolute bottom-3 right-3 text-xs text-right">
-            <p>For</p>
-            <p className="font-semibold">{company.company_name}</p>
-          </div>
-        </div>
-      ))}
-
-      {/* Total page */}
-      <div
-        className="invoice-page bg-white shadow-lg mx-auto print:shadow-none"
-        style={{
-          width: '210mm',
-          minHeight: '297mm',
-          padding: '12mm',
-          boxSizing: 'border-box',
-          position: 'relative',
-          border: '2px solid #0f172a'
-        }}
-      >
-        <PageHeader pageNum={totalPages} />
-        
-        <table className="invoice-table border-2 border-slate-900">
-          <tbody>
-            <tr className="bg-slate-200">
-              <td colSpan="4" className="border border-slate-900 p-1 font-heading font-bold text-sm text-right">
-                TOTAL
-              </td>
-              <td className="border border-slate-900 p-1 font-mono text-sm font-bold text-right">
-                {formatAmount(grandTotal)}
-              </td>
-              <td className="border border-slate-900 p-1"></td>
-            </tr>
-          </tbody>
-        </table>
-
-        <div className="absolute bottom-3 left-3 text-xs">
-          Page {totalPages} of {totalPages}
-        </div>
-        <div className="absolute bottom-3 right-3 text-xs text-right">
-          <p>For</p>
-          <p className="font-semibold">{company.company_name}</p>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-export default InvoicePreview;
-
-const API_URL = process.env.REACT_APP_BACKEND_URL + '/api';
-
-const InvoicePreview = () => {
-  const { billNumber } = useParams();
-  const navigate = useNavigate();
-  const [invoice, setInvoice] = useState(null);
-  const [company, setCompany] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    fetchData();
-  }, [billNumber]);
-
-  const fetchData = async () => {
-    try {
-      const [invoiceRes, companyRes] = await Promise.all([
-        axios.get(`${API_URL}/invoices/${billNumber}`),
-        axios.get(`${API_URL}/company-settings`),
-      ]);
-      setInvoice(invoiceRes.data);
-      setCompany(companyRes.data);
-    } catch (error) {
-      toast.error('Failed to load invoice');
-      console.error(error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePrint = () => {
-    window.print();
-  };
-
-  const handleDownloadExcel = async () => {
-    try {
-      const response = await axios.get(`${API_URL}/invoices/${billNumber}/excel`, {
-        responseType: 'blob',
-      });
-      const url = window.URL.createObjectURL(new Blob([response.data]));
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `invoice_${billNumber}.xlsx`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      toast.success('Excel downloaded successfully');
-    } catch (error) {
-      toast.error('Failed to download Excel');
-      console.error(error);
-    }
-  };
-
-  const handleDownloadPDF = async () => {
-    try {
-      const response = await axios.get(`${API_URL}/invoices/${billNumber}/pdf`, {
-        responseType: 'blob',
-      });
-      const url = window.URL.createObjectURL(new Blob([response.data]));
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `invoice_${billNumber}.pdf`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      toast.success('PDF downloaded successfully');
-    } catch (error) {
-      toast.error('Failed to download PDF');
-      console.error(error);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <p className="font-body text-slate-600">Loading invoice...</p>
-      </div>
-    );
-  }
-
-  if (!invoice || !company) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <p className="font-body text-slate-600">Invoice not found</p>
-      </div>
-    );
-  }
-
-  // Natural pagination based on A4 height, not fixed row count
-  const regularTrips = invoice.regular_trips || [];
-  const dispatchTrips = invoice.dispatch_trips || [];
-
-  // Flatten trips with extra charges and blank row after each trip block
-  const flattenTripsWithExtras = (trips) => {
-    const flattened = [];
-    trips.forEach(trip => {
-      flattened.push({ type: 'trip', data: trip });
-      if (trip.extra_charges && trip.extra_charges.length > 0) {
-        trip.extra_charges.forEach(extra => {
-          flattened.push({ type: 'extra', data: extra, parentTrip: trip });
-        });
-      }
-      // Add blank row after each trip block
-      flattened.push({ type: 'blank' });
-    });
-    return flattened;
-  };
-
-  const regularFlattened = flattenTripsWithExtras(regularTrips);
-  const dispatchFlattened = flattenTripsWithExtras(dispatchTrips);
-
-  const allTrips = regularTrips.concat(dispatchTrips);
-  const grandTotal = allTrips.reduce((sum, trip) => sum + trip.final_rent, 0);
-
-  const formatDate = (dateStr) => {
-    const date = new Date(dateStr);
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = date.getFullYear();
-    return `${day}-${month}-${year}`;
-  };
-
-  const formatAmount = (amount) => Math.round(amount).toString();
-
-  // Render header component
-  const renderHeader = (pageNum, totalPages) => (
-    <div className="relative border-2 border-slate-900 p-3 mb-3">
-      <div className="absolute top-2 right-2 text-xs text-slate-700">
-        Mobile: {company.mobile}
-      </div>
-      <div className="text-center mb-3">
-        <h1 className="font-heading font-black text-xl text-slate-900">
-          {company.company_name}
-        </h1>
-        <p className="font-body text-xs text-slate-700">{company.company_address}</p>
-      </div>
-
-      <div className="flex justify-between items-start border-t border-slate-900 pt-2">
-        <div className="flex-1 border border-slate-900 p-2 mr-2">
-          <p className="font-body text-xs mb-1">
-            <span className="font-semibold">TO, {company.client_name}</span>
-          </p>
-          <p className="font-body text-xs text-slate-700">{company.client_address}</p>
-        </div>
-        <div className="border border-slate-900 p-2" style={{minWidth: '100px'}}>
-          <p className="font-body text-xs mb-1">
-            <span className="font-semibold">No. {invoice.bill_number}</span>
-          </p>
-          <p className="font-body text-xs text-slate-700">
-            Date: {formatDate(new Date().toISOString())}
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-
-  // Render table header
-  const renderTableHeader = () => (
-    <thead>
-      <tr className="bg-slate-200">
-        <th className="border border-slate-900 p-1 font-heading font-bold text-xs text-left">
-          Date
-        </th>
-        <th className="border border-slate-900 p-1 font-heading font-bold text-xs text-left">
-          Description
-        </th>
-        <th className="border border-slate-900 p-1 font-heading font-bold text-xs text-left">
-          Vehicle No
-        </th>
-        <th className="border border-slate-900 p-1 font-heading font-bold text-xs text-left" style={{width: '90px'}}>
-          Ch. No
-        </th>
-        <th className="border border-slate-900 p-1 font-heading font-bold text-xs text-right">
-          Amount
-        </th>
-        <th className="border border-slate-900 p-1 font-heading font-bold text-xs text-left">
-          Weight
-        </th>
-      </tr>
-    </thead>
-  );
-
-  // Render row
-  const renderRow = (row, idx) => {
-    if (row.type === 'trip') {
-      const trip = row.data;
-      return (
-        <tr key={`trip-${idx}`}>
-          <td className="border border-slate-900 p-1 font-mono text-xs text-slate-700" style={{height: '20px'}}>
-            {formatDate(trip.date)}
-          </td>
-          <td className="border border-slate-900 p-1 font-body text-xs text-slate-700">
-            {trip.from_location} TO {trip.to_location}
-          </td>
-          <td className="border border-slate-900 p-1 font-mono text-xs text-slate-700">
-            {trip.vehicle}
-          </td>
-          <td className="border border-slate-900 p-1 font-mono text-xs text-slate-700" style={{width: '90px', whiteSpace: 'pre-wrap', wordBreak: 'break-word'}}>
-            {trip.challan_number || ''}
-          </td>
-          <td className="border border-slate-900 p-1 font-mono text-xs text-slate-700 text-right">
-            {formatAmount(trip.base_rent)}
-          </td>
-          <td className="border border-slate-900 p-1 font-body text-xs text-slate-700">
-            {trip.weight}
-          </td>
-        </tr>
-      );
-    } else if (row.type === 'extra') {
-      const extra = row.data;
-      return (
-        <tr key={`extra-${idx}`}>
-          <td className="border border-slate-900 p-1" style={{height: '20px'}}></td>
-          <td className="border border-slate-900 p-1 font-body text-xs text-slate-700 italic">
-            {extra.description}
-          </td>
-          <td className="border border-slate-900 p-1"></td>
-          <td className="border border-slate-900 p-1"></td>
-          <td className="border border-slate-900 p-1 font-mono text-xs text-slate-700 text-right">
-            {formatAmount(extra.amount)}
-          </td>
-          <td className="border border-slate-900 p-1"></td>
-        </tr>
-      );
-    } else {
-      // Blank row
-      return (
-        <tr key={`blank-${idx}`}>
-          <td className="border border-slate-900 p-1" style={{height: '20px'}}>&nbsp;</td>
-          <td className="border border-slate-900 p-1">&nbsp;</td>
-          <td className="border border-slate-900 p-1">&nbsp;</td>
-          <td className="border border-slate-900 p-1">&nbsp;</td>
-          <td className="border border-slate-900 p-1">&nbsp;</td>
-          <td className="border border-slate-900 p-1">&nbsp;</td>
-        </tr>
-      );
-    }
-  };
-
-  return (
-    <div data-testid="invoice-preview-page">
-      <div className="no-print mb-6 flex items-center gap-4">
-        <Button
-          variant="outline"
-          onClick={() => navigate('/invoices')}
-          data-testid="back-to-invoices-button"
-          className="font-body"
-        >
-          <ArrowLeft className="h-4 w-4 mr-2" />
-          Back to Invoices
-        </Button>
-        <Button
-          onClick={handlePrint}
-          data-testid="print-invoice-button"
-          className="bg-blue-700 hover:bg-blue-800 font-body font-medium"
-        >
-          <Printer className="h-4 w-4 mr-2" />
-          Print
-        </Button>
-        <Button
-          onClick={handleDownloadPDF}
-          data-testid="download-pdf-button"
-          className="bg-green-700 hover:bg-green-800 font-body font-medium"
-        >
-          <Download className="h-4 w-4 mr-2" />
-          Download PDF
-        </Button>
-        <Button
-          onClick={handleDownloadExcel}
-          data-testid="download-excel-button"
-          variant="outline"
-          className="font-body"
-        >
-          <Download className="h-4 w-4 mr-2" />
-          Download Excel
-        </Button>
-        {invoice?.s3_url && (
-          <a
-            href={invoice.s3_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-sm text-blue-600 hover:underline font-body"
-          >
-            View on S3
-          </a>
-        )}
-      </div>
-
-      {/* Regular Trips - Natural Pagination */}
-      <div
-        className="invoice-page bg-white shadow-lg mx-auto print:shadow-none"
-        style={{
-          width: '210mm',
-          minHeight: '297mm',
-          padding: '12mm',
-          boxSizing: 'border-box',
-          position: 'relative',
-          pageBreakAfter: regularFlattened.length > 0 ? 'always' : 'auto'
-        }}
-      >
-        {renderHeader(1, '?')}
-        
-        <table className="w-full border-collapse border-2 border-slate-900 mb-3">
-          {renderTableHeader()}
-          <tbody>
-            {regularFlattened.map((row, idx) => renderRow(row, idx))}
-            {/* Fill remaining space with blank rows */}
-            {Array.from({ length: Math.max(0, 25 - regularFlattened.length) }).map((_, idx) => (
-              <tr key={`fill-${idx}`}>
-                <td className="border border-slate-900 p-1" style={{height: '20px'}}>&nbsp;</td>
-                <td className="border border-slate-900 p-1">&nbsp;</td>
-                <td className="border border-slate-900 p-1">&nbsp;</td>
-                <td className="border border-slate-900 p-1">&nbsp;</td>
-                <td className="border border-slate-900 p-1">&nbsp;</td>
-                <td className="border border-slate-900 p-1">&nbsp;</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-
-        <div className="absolute bottom-4 left-4 text-xs font-body text-slate-600">
-          Page 1
-        </div>
-        <div className="absolute bottom-4 right-4 text-xs font-body text-slate-600 text-right">
-          <p>For</p>
-          <p className="font-semibold">{company.company_name}</p>
-        </div>
-      </div>
-
-      {/* Dispatch Trips - Always New Page */}
-      {dispatchFlattened.length > 0 && (
-        <div
-          className="invoice-page bg-white shadow-lg mx-auto print:shadow-none"
-          style={{
-            width: '210mm',
-            minHeight: '297mm',
-            padding: '12mm',
-            boxSizing: 'border-box',
-            position: 'relative',
-            pageBreakAfter: 'always'
-          }}
-        >
-          {renderHeader(2, '?')}
-          
-          <table className="w-full border-collapse border-2 border-slate-900 mb-3">
-            {renderTableHeader()}
-            <tbody>
-              {dispatchFlattened.map((row, idx) => renderRow(row, idx))}
-              {/* Fill remaining space */}
-              {Array.from({ length: Math.max(0, 25 - dispatchFlattened.length) }).map((_, idx) => (
-                <tr key={`fill-dispatch-${idx}`}>
-                  <td className="border border-slate-900 p-1" style={{height: '20px'}}>&nbsp;</td>
-                  <td className="border border-slate-900 p-1">&nbsp;</td>
-                  <td className="border border-slate-900 p-1">&nbsp;</td>
-                  <td className="border border-slate-900 p-1">&nbsp;</td>
-                  <td className="border border-slate-900 p-1">&nbsp;</td>
-                  <td className="border border-slate-900 p-1">&nbsp;</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div className="absolute bottom-4 left-4 text-xs font-body text-slate-600">
-            Page 2
-          </div>
-          <div className="absolute bottom-4 right-4 text-xs font-body text-slate-600 text-right">
-            <p>For</p>
-            <p className="font-semibold">{company.company_name}</p>
-          </div>
-        </div>
-      )}
-
-      {/* Total Row - Last Page */}
-      <div
-        className="invoice-page bg-white shadow-lg mx-auto print:shadow-none"
-        style={{
-          width: '210mm',
-          minHeight: '297mm',
-          padding: '12mm',
-          boxSizing: 'border-box',
-          position: 'relative'
-        }}
-      >
-        <table className="w-full border-collapse border-2 border-slate-900">
-          <tbody>
-            <tr className="bg-slate-200">
-              <td colSpan="4" className="border border-slate-900 p-2 font-heading font-bold text-sm text-right">
-                TOTAL
-              </td>
-              <td className="border border-slate-900 p-2 font-mono text-sm font-bold text-right">
-                {formatAmount(grandTotal)}
-              </td>
-              <td className="border border-slate-900 p-2"></td>
-            </tr>
-          </tbody>
-        </table>
-
-        <div className="absolute bottom-4 left-4 text-xs font-body text-slate-600">
-          Final Page
-        </div>
-        <div className="absolute bottom-4 right-4 text-xs font-body text-slate-600 text-right">
-          <p>For</p>
-          <p className="font-semibold">{company.company_name}</p>
-        </div>
-      </div>
+      {allPageElements}
     </div>
   );
 };
