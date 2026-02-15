@@ -429,122 +429,13 @@ async def get_next_bill_number():
     return result["sequence_value"]
 
 def generate_invoice_pdf(invoice, company):
-    """Generate PDF invoice with natural pagination and repeated headers"""
+    """Generate PDF invoice using WeasyPrint from shared HTML template"""
+    # Generate HTML using shared template
+    html_content = generate_full_invoice_html(invoice, company)
+    
+    # Convert HTML to PDF using WeasyPrint
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=12*mm, bottomMargin=12*mm, leftMargin=12*mm, rightMargin=12*mm)
-    story = []
-    styles = getSampleStyleSheet()
-    
-    def format_date(date_str):
-        date_obj = datetime.fromisoformat(date_str.replace('Z', '+00:00')) if 'T' in date_str else datetime.strptime(date_str, '%Y-%m-%d')
-        return date_obj.strftime('%d-%m-%Y')
-    
-    # Create header function for repeated use
-    def create_header():
-        elements = []
-        # Company info
-        header_data = [[
-            Paragraph(f"<b>{company['company_name']}</b><br/><font size=8>{company['company_address']}</font>", 
-                     ParagraphStyle('center', alignment=TA_CENTER, fontSize=10)),
-            Paragraph(f"<font size=8>Mobile: {company['mobile']}</font>", 
-                     ParagraphStyle('right', alignment=TA_RIGHT, fontSize=8))
-        ]]
-        header_table = Table(header_data, colWidths=[140*mm, 40*mm])
-        header_table.setStyle(TableStyle([
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-        ]))
-        elements.append(header_table)
-        elements.append(Spacer(1, 2*mm))
-        
-        # Bill info
-        bill_data = [[
-            Paragraph(f"<b>TO, {company['client_name']}</b><br/><font size=8>{company['client_address']}</font>", 
-                     ParagraphStyle('left', fontSize=8)),
-            Paragraph(f"<b>No. {invoice['bill_number']}</b><br/><font size=8>Date: {datetime.now().strftime('%d-%m-%Y')}</font>", 
-                     ParagraphStyle('right', alignment=TA_RIGHT, fontSize=8))
-        ]]
-        bill_table = Table(bill_data, colWidths=[120*mm, 60*mm])
-        bill_table.setStyle(TableStyle([
-            ('BOX', (0, 0), (-1, -1), 1, colors.black),
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-            ('LEFTPADDING', (0, 0), (-1, -1), 2*mm),
-            ('RIGHTPADDING', (0, 0), (-1, -1), 2*mm),
-        ]))
-        elements.append(bill_table)
-        elements.append(Spacer(1, 2*mm))
-        return elements
-    
-    # Add header
-    story.extend(create_header())
-    
-    # Table data with trips, extras, and blank rows
-    regular_trips = invoice.get('regular_trips', [])
-    dispatch_trips = invoice.get('dispatch_trips', [])
-    all_trips = regular_trips + dispatch_trips
-    
-    # Table Header
-    table_data = [['Date', 'Description', 'Vehicle.No', 'Ch.No', 'Amount', 'Weight']]
-    
-    # Add trips with extras and blank rows
-    for trip in all_trips:
-        desc = f"{trip['from_location']} TO {trip['to_location']}"
-        table_data.append([
-            format_date(trip['date']),
-            desc,
-            trip['vehicle'],
-            trip.get('challan_number', ''),
-            str(int(trip['base_rent'])),
-            trip['weight']
-        ])
-        
-        # Add extra charges
-        if trip.get('extra_charges'):
-            for extra in trip['extra_charges']:
-                table_data.append([
-                    '',
-                    extra['description'],
-                    '',
-                    '',
-                    str(int(extra['amount'])),
-                    ''
-                ])
-        
-        # Add blank row after each trip block
-        table_data.append(['', '', '', '', '', ''])
-    
-    # Add total row
-    total = sum(t['final_rent'] for t in all_trips)
-    table_data.append(['', '', '', 'TOTAL', str(int(total)), ''])
-    
-    # Create table
-    col_widths = [18*mm, 60*mm, 25*mm, 18*mm, 22*mm, 17*mm]
-    trips_table = Table(table_data, colWidths=col_widths, repeatRows=1)
-    trips_table.setStyle(TableStyle([
-        ('BOX', (0, 0), (-1, -1), 1, colors.black),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#E2E8F0')),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.black),
-        ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-        ('ALIGN', (4, 0), (4, -1), 'RIGHT'),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 8),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('LEFTPADDING', (0, 0), (-1, -1), 1.5*mm),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 1.5*mm),
-        ('TOPPADDING', (0, 0), (-1, -1), 1*mm),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 1*mm),
-        # Bold total row
-        ('FONTNAME', (3, -1), (4, -1), 'Helvetica-Bold'),
-        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#E2E8F0')),
-    ]))
-    story.append(trips_table)
-    story.append(Spacer(1, 3*mm))
-    
-    # Footer
-    footer_style = ParagraphStyle('Footer', parent=styles['Normal'], fontSize=8, alignment=TA_RIGHT)
-    story.append(Paragraph(f'For<br/><b>{company["company_name"]}</b>', footer_style))
-    
-    doc.build(story)
+    HTML(string=html_content).write_pdf(buffer)
     buffer.seek(0)
     return buffer
 
