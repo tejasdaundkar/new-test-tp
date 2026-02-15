@@ -580,10 +580,217 @@ async def get_all_invoices(current_user: dict = Depends(get_current_user)):
     invoices = await db.invoices.find({}, {"_id": 0}).sort("bill_number", -1).to_list(100)
     return invoices
 
-# ============ EXCEL EXPORT ============
+# ============ EXCEL EXPORT (Synced with HTML Template) ============
+
+def create_excel_page(invoice, company, rows, page_num, total_pages, is_total_page=False, grand_total=0):
+    """Create a single Excel page that matches the HTML/PDF layout exactly"""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = f"Page {page_num}"
+    
+    bill_number = invoice.get('bill_number', '')
+    bill_date = invoice.get('bill_date', datetime.now().strftime('%Y-%m-%d'))
+    
+    # Styles
+    thin_border = Border(
+        left=Side(style='thin'),
+        right=Side(style='thin'),
+        top=Side(style='thin'),
+        bottom=Side(style='thin')
+    )
+    thick_border = Border(
+        left=Side(style='medium'),
+        right=Side(style='medium'),
+        top=Side(style='medium'),
+        bottom=Side(style='medium')
+    )
+    header_fill = PatternFill(start_color='E2E8F0', end_color='E2E8F0', fill_type='solid')
+    
+    # Column widths (synced with HTML template)
+    # Convert mm to Excel column width (approximate: 1 character ≈ 2.14mm)
+    ws.column_dimensions['A'].width = 8.4   # Date: 18mm
+    ws.column_dimensions['B'].width = 32    # Description: 68mm
+    ws.column_dimensions['C'].width = 13    # Vehicle: 28mm
+    ws.column_dimensions['D'].width = 10    # Challan: 22mm
+    ws.column_dimensions['E'].width = 10    # Amount: 22mm
+    ws.column_dimensions['F'].width = 10    # Weight: 22mm
+    
+    row = 1
+    
+    # === HEADER SECTION ===
+    # Company name
+    ws.merge_cells(f'A{row}:F{row}')
+    ws[f'A{row}'] = company.get('company_name', '')
+    ws[f'A{row}'].font = Font(bold=True, size=14)
+    ws[f'A{row}'].alignment = Alignment(horizontal='center')
+    row += 1
+    
+    # Company address
+    ws.merge_cells(f'A{row}:F{row}')
+    ws[f'A{row}'] = company.get('company_address', '')
+    ws[f'A{row}'].font = Font(size=8)
+    ws[f'A{row}'].alignment = Alignment(horizontal='center')
+    row += 1
+    
+    # Mobile
+    ws[f'F{row}'] = f"Mobile: {company.get('mobile', '')}"
+    ws[f'F{row}'].font = Font(size=8)
+    ws[f'F{row}'].alignment = Alignment(horizontal='right')
+    row += 1
+    
+    # Empty row
+    row += 1
+    
+    # Client and Bill info row
+    ws.merge_cells(f'A{row}:D{row}')
+    ws[f'A{row}'] = f"TO, {company.get('client_name', '')}"
+    ws[f'A{row}'].font = Font(bold=True, size=9)
+    ws[f'A{row}'].border = thin_border
+    
+    ws[f'E{row}'] = f"No. {bill_number}"
+    ws[f'E{row}'].font = Font(bold=True, size=9)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    ws[f'E{row}'].border = thin_border
+    ws[f'F{row}'].border = thin_border
+    row += 1
+    
+    ws.merge_cells(f'A{row}:D{row}')
+    ws[f'A{row}'] = company.get('client_address', '')
+    ws[f'A{row}'].font = Font(size=8)
+    ws[f'A{row}'].border = thin_border
+    
+    ws[f'E{row}'] = f"Date: {format_date(bill_date)}"
+    ws[f'E{row}'].font = Font(size=8)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    ws[f'E{row}'].border = thin_border
+    ws[f'F{row}'].border = thin_border
+    row += 1
+    
+    # Empty row
+    row += 1
+    
+    # === TABLE HEADER ===
+    headers = ['Date', 'Description', 'Vehicle No', 'Ch.No', 'Amount', 'Weight']
+    for col_idx, header in enumerate(headers, 1):
+        cell = ws.cell(row=row, column=col_idx, value=header)
+        cell.font = Font(bold=True, size=8)
+        cell.fill = header_fill
+        cell.border = thin_border
+        cell.alignment = Alignment(horizontal='center' if col_idx != 5 else 'right')
+    row += 1
+    
+    # === TABLE BODY ===
+    if is_total_page:
+        # Total row only
+        ws.merge_cells(f'A{row}:D{row}')
+        ws[f'A{row}'] = 'TOTAL'
+        ws[f'A{row}'].font = Font(bold=True, size=9)
+        ws[f'A{row}'].alignment = Alignment(horizontal='right')
+        ws[f'A{row}'].fill = header_fill
+        ws[f'A{row}'].border = thin_border
+        
+        ws[f'E{row}'] = int(grand_total)
+        ws[f'E{row}'].font = Font(bold=True, size=9)
+        ws[f'E{row}'].alignment = Alignment(horizontal='right')
+        ws[f'E{row}'].fill = header_fill
+        ws[f'E{row}'].border = thin_border
+        
+        ws[f'F{row}'] = ''
+        ws[f'F{row}'].fill = header_fill
+        ws[f'F{row}'].border = thin_border
+        row += 1
+    else:
+        # Regular trip rows
+        for item in rows:
+            if item['type'] == 'trip':
+                trip = item['data']
+                desc = f"{trip.get('from_location', '')} TO {trip.get('to_location', '')}"
+                
+                ws.cell(row=row, column=1, value=format_date(trip.get('date', ''))).border = thin_border
+                ws.cell(row=row, column=1).font = Font(size=8)
+                
+                cell = ws.cell(row=row, column=2, value=desc)
+                cell.border = thin_border
+                cell.font = Font(size=8)
+                cell.alignment = Alignment(wrap_text=True)
+                
+                ws.cell(row=row, column=3, value=trip.get('vehicle', '')).border = thin_border
+                ws.cell(row=row, column=3).font = Font(size=8)
+                
+                cell = ws.cell(row=row, column=4, value=trip.get('challan_number', '') or '')
+                cell.border = thin_border
+                cell.font = Font(size=8)
+                cell.alignment = Alignment(wrap_text=True)
+                
+                cell = ws.cell(row=row, column=5, value=int(trip.get('base_rent', 0)))
+                cell.border = thin_border
+                cell.font = Font(size=8)
+                cell.alignment = Alignment(horizontal='right')
+                
+                ws.cell(row=row, column=6, value=trip.get('weight', '')).border = thin_border
+                ws.cell(row=row, column=6).font = Font(size=8)
+                
+            elif item['type'] == 'extra':
+                extra = item['data']
+                
+                ws.cell(row=row, column=1, value='').border = thin_border
+                
+                cell = ws.cell(row=row, column=2, value=extra.get('description', ''))
+                cell.border = thin_border
+                cell.font = Font(size=8, italic=True)
+                
+                ws.cell(row=row, column=3, value='').border = thin_border
+                ws.cell(row=row, column=4, value='').border = thin_border
+                
+                cell = ws.cell(row=row, column=5, value=int(extra.get('amount', 0)))
+                cell.border = thin_border
+                cell.font = Font(size=8)
+                cell.alignment = Alignment(horizontal='right')
+                
+                ws.cell(row=row, column=6, value='').border = thin_border
+                
+            else:  # blank row
+                for col in range(1, 7):
+                    ws.cell(row=row, column=col, value='').border = thin_border
+            
+            row += 1
+        
+        # Fill remaining rows to match page height
+        remaining = ROWS_PER_PAGE - len(rows)
+        for _ in range(max(0, remaining)):
+            for col in range(1, 7):
+                ws.cell(row=row, column=col, value='').border = thin_border
+            row += 1
+    
+    # Empty row before footer
+    row += 1
+    
+    # === FOOTER ===
+    ws[f'A{row}'] = f"Page {page_num} of {total_pages}"
+    ws[f'A{row}'].font = Font(size=8, color='666666')
+    
+    ws[f'E{row}'] = "For"
+    ws[f'E{row}'].font = Font(size=8)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    row += 1
+    
+    ws[f'E{row}'] = company.get('company_name', '')
+    ws[f'E{row}'].font = Font(bold=True, size=8)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    
+    # Set row heights (approximate A4 proportions)
+    for r in range(1, row + 1):
+        ws.row_dimensions[r].height = 15
+    
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output
+
 
 @api_router.get("/invoices/{bill_number}/excel")
 async def export_invoice_excel(bill_number: int, current_user: dict = Depends(get_current_user)):
+    """Export full invoice as single Excel file"""
     invoice = await db.invoices.find_one({"bill_number": bill_number}, {"_id": 0})
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
@@ -592,165 +799,175 @@ async def export_invoice_excel(bill_number: int, current_user: dict = Depends(ge
     if not company:
         raise HTTPException(status_code=400, detail="Company settings not configured")
     
+    # Use shared template logic to flatten and paginate
+    regular_trips = invoice.get('regular_trips', [])
+    dispatch_trips = invoice.get('dispatch_trips', [])
+    
+    regular_rows = flatten_trips_with_spacing(regular_trips)
+    dispatch_rows = flatten_trips_with_spacing(dispatch_trips)
+    all_rows = regular_rows + dispatch_rows
+    
+    all_trips = regular_trips + dispatch_trips
+    grand_total = sum(t.get('final_rent', 0) for t in all_trips)
+    
+    # Create single workbook with all data
     wb = Workbook()
     ws = wb.active
     ws.title = f"Invoice {bill_number}"
     
+    bill_date = invoice.get('bill_date', datetime.now().strftime('%Y-%m-%d'))
+    
     # Styles
-    header_font = Font(bold=True, size=10)
-    border_style = Border(
+    thin_border = Border(
         left=Side(style='thin'),
         right=Side(style='thin'),
         top=Side(style='thin'),
         bottom=Side(style='thin')
     )
+    header_fill = PatternFill(start_color='E2E8F0', end_color='E2E8F0', fill_type='solid')
     
-    def format_date(date_str):
-        from datetime import datetime
-        date_obj = datetime.fromisoformat(date_str.replace('Z', '+00:00')) if 'T' in date_str else datetime.strptime(date_str, '%Y-%m-%d')
-        return date_obj.strftime('%d-%m-%Y')
-    
-    regular_trips = invoice["regular_trips"]
-    dispatch_trips = invoice["dispatch_trips"]
-    
-    # Header
-    ws.merge_cells('A1:F1')
-    ws['A1'] = company["company_name"]
-    ws['A1'].font = Font(bold=True, size=12)
-    ws['A1'].alignment = Alignment(horizontal='center')
-    
-    ws.merge_cells('A2:F2')
-    ws['A2'] = company["company_address"]
-    ws['A2'].alignment = Alignment(horizontal='center')
-    ws['A2'].font = Font(size=9)
-    
-    ws['F3'] = f"Mobile: {company['mobile']}"
-    ws['F3'].alignment = Alignment(horizontal='right')
-    ws['F3'].font = Font(size=9)
-    
-    ws['A5'] = f"TO, {company['client_name']}"
-    ws['A5'].font = Font(bold=True, size=9)
-    ws['A6'] = company['client_address']
-    ws['A6'].font = Font(size=9)
-    
-    ws['E5'] = f"No. {bill_number}"
-    ws['E5'].font = Font(bold=True, size=9)
-    ws['E5'].alignment = Alignment(horizontal='right')
-    ws['E6'] = f"Date: {datetime.now().strftime('%d-%m-%Y')}"
-    ws['E6'].font = Font(size=9)
-    ws['E6'].alignment = Alignment(horizontal='right')
-    
-    # Table headers
-    row = 8
-    headers = ['Date', 'Description', 'Vehicle No', 'Ch. No', 'Amount', 'Weight']
-    for col_num, header in enumerate(headers, 1):
-        cell = ws.cell(row=row, column=col_num, value=header)
-        cell.font = header_font
-        cell.border = border_style
-        cell.alignment = Alignment(horizontal='center')
-    
-    row += 1
-    
-    # Helper function to add trip, extras, and blank row
-    def add_trip_block(trip):
-        nonlocal row
-        # Trip row
-        cell = ws.cell(row=row, column=1, value=format_date(trip['date']))
-        cell.border = border_style
-        cell.font = Font(size=9)
-        
-        desc = f"{trip['from_location']} TO {trip['to_location']}"
-        cell = ws.cell(row=row, column=2, value=desc)
-        cell.border = border_style
-        cell.font = Font(size=9)
-        
-        cell = ws.cell(row=row, column=3, value=trip['vehicle'])
-        cell.border = border_style
-        cell.font = Font(size=9)
-        
-        cell = ws.cell(row=row, column=4, value=trip.get('challan_number', ''))
-        cell.border = border_style
-        cell.font = Font(size=9)
-        cell.alignment = Alignment(wrap_text=True)
-        
-        cell = ws.cell(row=row, column=5, value=int(trip['base_rent']))
-        cell.border = border_style
-        cell.font = Font(size=9)
-        cell.alignment = Alignment(horizontal='right')
-        
-        cell = ws.cell(row=row, column=6, value=trip['weight'])
-        cell.border = border_style
-        cell.font = Font(size=9)
-        row += 1
-        
-        # Extra charges as separate rows
-        if trip.get('extra_charges'):
-            for extra in trip['extra_charges']:
-                ws.cell(row=row, column=1, value='').border = border_style
-                
-                cell = ws.cell(row=row, column=2, value=extra['description'])
-                cell.border = border_style
-                cell.font = Font(size=9, italic=True)
-                
-                ws.cell(row=row, column=3, value='').border = border_style
-                ws.cell(row=row, column=4, value='').border = border_style
-                
-                cell = ws.cell(row=row, column=5, value=int(extra['amount']))
-                cell.border = border_style
-                cell.font = Font(size=9)
-                cell.alignment = Alignment(horizontal='right')
-                
-                ws.cell(row=row, column=6, value='').border = border_style
-                row += 1
-        
-        # Blank row after trip block
-        for col in range(1, 7):
-            ws.cell(row=row, column=col, value='').border = border_style
-        row += 1
-    
-    # Add regular trips
-    for trip in regular_trips:
-        add_trip_block(trip)
-    
-    # Add dispatch trips (no heading, just continue)
-    for trip in dispatch_trips:
-        add_trip_block(trip)
-    
-    # Grand total
-    row += 1
-    ws.merge_cells(f'A{row}:D{row}')
-    ws[f'A{row}'] = "TOTAL"
-    ws[f'A{row}'].font = Font(bold=True, size=10)
-    ws[f'A{row}'].alignment = Alignment(horizontal='right')
-    ws[f'A{row}'].border = border_style
-    
-    total = sum(t['final_rent'] for t in regular_trips + dispatch_trips)
-    cell = ws.cell(row=row, column=5, value=int(total))
-    cell.font = Font(bold=True, size=10)
-    cell.alignment = Alignment(horizontal='right')
-    cell.border = border_style
-    
-    ws.cell(row=row, column=6, value='').border = border_style
-    
-    # Footer
-    row += 2
-    ws[f'E{row}'] = "For"
-    ws[f'E{row}'].alignment = Alignment(horizontal='right')
-    ws[f'E{row}'].font = Font(size=9)
-    row += 1
-    ws[f'E{row}'] = company["company_name"]
-    ws[f'E{row}'].alignment = Alignment(horizontal='right')
-    ws[f'E{row}'].font = Font(bold=True, size=9)
-    
-    # Column widths
-    ws.column_dimensions['A'].width = 12
-    ws.column_dimensions['B'].width = 35
-    ws.column_dimensions['C'].width = 15
-    ws.column_dimensions['D'].width = 15
-    ws.column_dimensions['E'].width = 12
+    # Column widths (synced with HTML template)
+    ws.column_dimensions['A'].width = 8.4
+    ws.column_dimensions['B'].width = 32
+    ws.column_dimensions['C'].width = 13
+    ws.column_dimensions['D'].width = 10
+    ws.column_dimensions['E'].width = 10
     ws.column_dimensions['F'].width = 10
     
-    # Save to BytesIO
+    row = 1
+    
+    # Header
+    ws.merge_cells(f'A{row}:F{row}')
+    ws[f'A{row}'] = company.get('company_name', '')
+    ws[f'A{row}'].font = Font(bold=True, size=14)
+    ws[f'A{row}'].alignment = Alignment(horizontal='center')
+    row += 1
+    
+    ws.merge_cells(f'A{row}:F{row}')
+    ws[f'A{row}'] = company.get('company_address', '')
+    ws[f'A{row}'].font = Font(size=8)
+    ws[f'A{row}'].alignment = Alignment(horizontal='center')
+    row += 1
+    
+    ws[f'F{row}'] = f"Mobile: {company.get('mobile', '')}"
+    ws[f'F{row}'].font = Font(size=8)
+    ws[f'F{row}'].alignment = Alignment(horizontal='right')
+    row += 2
+    
+    # Client info
+    ws.merge_cells(f'A{row}:D{row}')
+    ws[f'A{row}'] = f"TO, {company.get('client_name', '')}"
+    ws[f'A{row}'].font = Font(bold=True, size=9)
+    ws[f'A{row}'].border = thin_border
+    ws[f'E{row}'] = f"No. {bill_number}"
+    ws[f'E{row}'].font = Font(bold=True, size=9)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    ws[f'E{row}'].border = thin_border
+    ws[f'F{row}'].border = thin_border
+    row += 1
+    
+    ws.merge_cells(f'A{row}:D{row}')
+    ws[f'A{row}'] = company.get('client_address', '')
+    ws[f'A{row}'].font = Font(size=8)
+    ws[f'A{row}'].border = thin_border
+    ws[f'E{row}'] = f"Date: {format_date(bill_date)}"
+    ws[f'E{row}'].font = Font(size=8)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    ws[f'E{row}'].border = thin_border
+    ws[f'F{row}'].border = thin_border
+    row += 2
+    
+    # Table headers
+    headers = ['Date', 'Description', 'Vehicle No', 'Ch.No', 'Amount', 'Weight']
+    for col_idx, header in enumerate(headers, 1):
+        cell = ws.cell(row=row, column=col_idx, value=header)
+        cell.font = Font(bold=True, size=8)
+        cell.fill = header_fill
+        cell.border = thin_border
+        cell.alignment = Alignment(horizontal='center' if col_idx != 5 else 'right')
+    row += 1
+    
+    # Data rows
+    for item in all_rows:
+        if item['type'] == 'trip':
+            trip = item['data']
+            desc = f"{trip.get('from_location', '')} TO {trip.get('to_location', '')}"
+            
+            ws.cell(row=row, column=1, value=format_date(trip.get('date', ''))).border = thin_border
+            ws.cell(row=row, column=1).font = Font(size=8)
+            
+            cell = ws.cell(row=row, column=2, value=desc)
+            cell.border = thin_border
+            cell.font = Font(size=8)
+            cell.alignment = Alignment(wrap_text=True)
+            
+            ws.cell(row=row, column=3, value=trip.get('vehicle', '')).border = thin_border
+            ws.cell(row=row, column=3).font = Font(size=8)
+            
+            cell = ws.cell(row=row, column=4, value=trip.get('challan_number', '') or '')
+            cell.border = thin_border
+            cell.font = Font(size=8)
+            cell.alignment = Alignment(wrap_text=True)
+            
+            cell = ws.cell(row=row, column=5, value=int(trip.get('base_rent', 0)))
+            cell.border = thin_border
+            cell.font = Font(size=8)
+            cell.alignment = Alignment(horizontal='right')
+            
+            ws.cell(row=row, column=6, value=trip.get('weight', '')).border = thin_border
+            ws.cell(row=row, column=6).font = Font(size=8)
+            
+        elif item['type'] == 'extra':
+            extra = item['data']
+            ws.cell(row=row, column=1, value='').border = thin_border
+            
+            cell = ws.cell(row=row, column=2, value=extra.get('description', ''))
+            cell.border = thin_border
+            cell.font = Font(size=8, italic=True)
+            
+            ws.cell(row=row, column=3, value='').border = thin_border
+            ws.cell(row=row, column=4, value='').border = thin_border
+            
+            cell = ws.cell(row=row, column=5, value=int(extra.get('amount', 0)))
+            cell.border = thin_border
+            cell.font = Font(size=8)
+            cell.alignment = Alignment(horizontal='right')
+            
+            ws.cell(row=row, column=6, value='').border = thin_border
+        else:
+            for col in range(1, 7):
+                ws.cell(row=row, column=col, value='').border = thin_border
+        row += 1
+    
+    # Total row
+    row += 1
+    ws.merge_cells(f'A{row}:D{row}')
+    ws[f'A{row}'] = 'TOTAL'
+    ws[f'A{row}'].font = Font(bold=True, size=9)
+    ws[f'A{row}'].alignment = Alignment(horizontal='right')
+    ws[f'A{row}'].fill = header_fill
+    ws[f'A{row}'].border = thin_border
+    
+    ws[f'E{row}'] = int(grand_total)
+    ws[f'E{row}'].font = Font(bold=True, size=9)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    ws[f'E{row}'].fill = header_fill
+    ws[f'E{row}'].border = thin_border
+    
+    ws[f'F{row}'] = ''
+    ws[f'F{row}'].fill = header_fill
+    ws[f'F{row}'].border = thin_border
+    row += 2
+    
+    # Footer
+    ws[f'E{row}'] = "For"
+    ws[f'E{row}'].font = Font(size=8)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    row += 1
+    ws[f'E{row}'] = company.get('company_name', '')
+    ws[f'E{row}'].font = Font(bold=True, size=8)
+    ws[f'E{row}'].alignment = Alignment(horizontal='right')
+    
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
@@ -758,7 +975,7 @@ async def export_invoice_excel(bill_number: int, current_user: dict = Depends(ge
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename=invoice_{bill_number}.xlsx"}
+        headers={"Content-Disposition": f"attachment; filename=Bill_{bill_number}.xlsx"}
     )
 
 @api_router.get("/invoices/{bill_number}/zip")
