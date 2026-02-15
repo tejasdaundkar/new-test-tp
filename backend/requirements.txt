@@ -127,7 +127,7 @@ typing-inspection==0.4.2
 typing_extensions==4.15.0
 tzdata==2025.3
 uritemplate==4.2.0
-urllib3==1.26.20
+urllib3==2.6.3
 uvicorn==0.25.0
 watchfiles==1.1.1
 weasyprint==68.1
